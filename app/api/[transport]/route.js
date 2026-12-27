@@ -127,8 +127,9 @@ const handler = createMcpHandler(
         title: "포니링크 사규 검색",
         description:
           "포니링크/링크아이의 사규(취업규칙, 인사규정, 징계규정, 복무규정, 급여규정, " +
-          "여비규정, 정관 등 총 36종)에서 의미 기반 검색을 수행합니다. 자연어 질문을 " +
+          "여비규정, 정관 등)에서 의미 기반 검색을 수행합니다. 자연어 질문을 " +
           "그대로 입력하면 관련도 높은 순으로 규정명, 조항, 발췌문을 반환합니다. " +
+          "발췌문은 기본 400자에서 잘리고, 잘리면 '발췌 400자 / 전체 N자'로 표시됩니다 — max_chars=0으로 다시 부르면 조문 전문을 줍니다. " +
           "이 도구는 읽기 전용이며 사규 컬렉션만 검색합니다.",
         inputSchema: {
           query: z.string().describe("자연어 검색어 또는 질문 (예: '연차휴가 며칠 쓸 수 있어?')"),
@@ -139,9 +140,17 @@ const handler = createMcpHandler(
             .max(20)
             .default(5)
             .describe("반환할 결과 개수 (기본 5)"),
+          max_chars: z.coerce
+            .number()
+            .int()
+            .min(0)
+            .max(20000)
+            .default(400)
+            .describe("결과마다 보여 줄 글자 수 (기본 400). 0이면 자르지 않고 조문 전문을 줄바꿈까지 그대로 준다"),
         },
       },
-      async ({ query, top_k }) => {
+      async ({ query, top_k, max_chars }) => {
+        const limit = max_chars ?? 400;
         const topK = top_k ?? 5;
         const queryVector = await embedQuery(query);
         const retrieved = await qdrantQuery(queryVector, topK * RETRIEVE_MULTIPLIER);
@@ -163,16 +172,19 @@ const handler = createMcpHandler(
         const resultBlocks = reranked.map((r, rank) => {
           const original = retrieved[r.index];
           const payload = original.payload || {};
-          const snippet = (payload.text || "").slice(0, 400).replace(/\n/g, " ");
+          // 전에는 짧은 조문에도 늘 "..."을 붙여, 잘렸는지 전문인지 구분할 수 없었다(2026-12-28 발견)
+          const full = String(payload.text || "");
+          const cut = limit > 0 && full.length > limit;
+          const snippet = cut ? `${full.slice(0, limit).replace(/\n/g, " ")}...\n(발췌 ${limit}자 / 전체 ${full.length}자 — 전문은 max_chars=0으로 다시 호출)` : full;
           const docTitle = payload.doc_title || payload.book_title || "(제목없음)";
           const article = payload.article_no
-            ? `${payload.article_no}${payload.article_title ? " " + payload.article_title : ""}`
+            ? `${payload.chapter === "부칙" && payload.article_no !== "부칙" ? "부칙 " : ""}${payload.article_no}${payload.article_title ? " " + payload.article_title : ""}`
             : "";
           const source = article ? `${docTitle} ${article}` : docTitle;
           return (
             `${rank + 1}위 (관련도: ${r.relevance_score.toFixed(3)})\n` +
             `출처: ${source}\n` +
-            `내용: ${snippet}...`
+            `내용: ${snippet}`
           );
         });
 
